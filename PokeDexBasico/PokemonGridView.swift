@@ -7,6 +7,7 @@ struct PokemonGridView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var searchText = ""
+    @State private var fetchingNames: Set<String> = []
     
     private var filteredPokemon: [PokemonListEntry] {
         guard !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -39,23 +40,29 @@ struct PokemonGridView: View {
                     ScrollView {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 100))], spacing: 16) {
                             ForEach(filteredPokemon) { pokemon in
-                                VStack {
-                                    if let url = pokemonImages[pokemon.name] {
-                                        AsyncImage(url: url) { img in
-                                            img.resizable()
-                                                .scaledToFit()
-                                        } placeholder: {
+                                NavigationLink(destination: PokemonDetailView(name: pokemon.name)) {
+                                    VStack {
+                                        if let url = pokemonImages[pokemon.name] {
+                                            AsyncImage(url: url) { img in
+                                                img.resizable()
+                                                    .scaledToFit()
+                                            } placeholder: {
+                                                ProgressView()
+                                            }
+                                        } else {
+                                            // Todavía no tenemos la imagen, mostramos un loader pequeño
                                             ProgressView()
                                         }
-                                    } else {
-                                        // Todavía no tenemos la imagen, mostramos un loader pequeño
-                                        ProgressView()
+                                        
+                                        Text(pokemon.name.capitalized)
+                                            .font(.caption)
                                     }
-                                    
-                                    Text(pokemon.name.capitalized)
-                                        .font(.caption)
+                                    .frame(width: 100, height: 120)
                                 }
-                                .frame(width: 100, height: 120)
+                                // Cargamos la imagen solo cuando la celda aparece
+                                .task {
+                                    await fetchImage(for: pokemon.name)
+                                }
                             }
                         }
                         .padding()
@@ -73,7 +80,7 @@ struct PokemonGridView: View {
     
     // 1. Pedimos la lista de todos los Pokémon
     func fetchAllPokemon() {
-        guard let url = URL(string: "https://pokeapi.co/api/v2/pokemon?limit=2000") else {
+        guard let url = URL(string: "https://pokeapi.co/api/v2/pokemon?limit=20000") else {
             DispatchQueue.main.async {
                 self.errorMessage = "URL inválida"
                 self.isLoading = false
@@ -104,7 +111,6 @@ struct PokemonGridView: View {
                 DispatchQueue.main.async {
                     self.allPokemon = decoded.results
                     self.isLoading = false     // ✅ Dejamos de mostrar el spinner general
-                    self.startFetchingImages() // Y empezamos a descargar sprites
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -116,17 +122,28 @@ struct PokemonGridView: View {
         }.resume()
     }
     
-    // 2. Iniciamos la descarga de imágenes (no bloquea la UI)
-    func startFetchingImages() {
-        Task {
-            for pokemon in allPokemon.prefix(200) { // ⚠️ Por rendimiento, solo 200 primeros
-                await fetchImage(for: pokemon.name)
-            }
-        }
-    }
-    
-    // 3. Descargamos el sprite de un Pokémon concreto
+    // Descargamos el sprite de un Pokémon concreto, bajo demanda
     func fetchImage(for name: String) async {
+        // Evitamos solicitudes duplicadas
+        if pokemonImages[name] != nil { return }
+        if fetchingNames.contains(name) { return }
+        
+        // Si ya está cacheado en disco, úsalo y sal
+        if let cachedURL = cachedSpriteURL(for: name) {
+            await MainActor.run {
+                pokemonImages[name] = cachedURL
+            }
+            return
+        }
+        
+        await MainActor.run {
+            fetchingNames.insert(name)
+        }
+        
+        defer {
+            Task { @MainActor in fetchingNames.remove(name) }
+        }
+        
         guard let url = URL(string: "https://pokeapi.co/api/v2/pokemon/\(name)") else { return }
         
         do {
@@ -134,13 +151,57 @@ struct PokemonGridView: View {
             if let detail = try? JSONDecoder().decode(PokemonDetail.self, from: data),
                let sprite = detail.sprites.front_default,
                let spriteURL = URL(string: sprite) {
+                
+                var finalURL: URL? = cachedSpriteURL(for: name)
+                
+                if finalURL == nil {
+                    // Descargamos el PNG y lo guardamos en caché
+                    if let (imgData, _) = try? await URLSession.shared.data(from: spriteURL),
+                       let stored = storeSpriteData(imgData, for: name) {
+                        finalURL = stored
+                    } else {
+                        finalURL = spriteURL
+                    }
+                }
+                
                 await MainActor.run {
-                    pokemonImages[name] = spriteURL
+                    if let finalURL {
+                        pokemonImages[name] = finalURL
+                    }
                 }
             }
         } catch {
             // Silenciamos el error por ahora, podrías loguearlo si quieres
             return
+        }
+    }
+    
+    // MARK: - Cache helpers
+    private func spriteCacheDirectory() -> URL? {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = caches.appendingPathComponent("pokemon_sprites", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+    
+    private func cachedSpriteURL(for name: String) -> URL? {
+        guard let dir = spriteCacheDirectory() else { return nil }
+        let fileURL = dir.appendingPathComponent("\(name).png")
+        return FileManager.default.fileExists(atPath: fileURL.path) ? fileURL : nil
+    }
+    
+    private func storeSpriteData(_ data: Data, for name: String) -> URL? {
+        guard let dir = spriteCacheDirectory() else { return nil }
+        let fileURL = dir.appendingPathComponent("\(name).png")
+        do {
+            try data.write(to: fileURL, options: .atomic)
+            return fileURL
+        } catch {
+            return nil
         }
     }
 }

@@ -9,7 +9,7 @@ struct ContentView : View {
                 .tabItem {
                     Image (systemName : "list.bullet")
                     Text("Lista")
-                }
+                }.padding()
             
             PokemonGridView()
                 .tabItem {
