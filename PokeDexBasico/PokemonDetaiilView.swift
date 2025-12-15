@@ -38,7 +38,8 @@ struct PokemonDetailView: View {
                         ForEach(pokemon.types, id: \.slot) { type in
                             Text(type.type.name.capitalized)
                                 .padding(6)
-                                .background(Color.blue.opacity(0.2))
+                                .background(typeColor(type.type.name).opacity(0.2))
+                                .foregroundColor(typeColor(type.type.name).opacity(0.9))
                                 .cornerRadius(8)
                         }
                     }
@@ -109,6 +110,31 @@ struct PokemonDetailView: View {
             }
             
         }.resume()
+    }
+    
+    // Color base por tipo de Pokémon
+    private func typeColor(_ type: String) -> Color {
+        switch type.lowercased() {
+        case "fire": return .red
+        case "water": return .blue
+        case "grass": return .green
+        case "electric": return .yellow
+        case "ice": return .cyan
+        case "fighting": return .orange
+        case "poison": return .purple
+        case "ground": return .brown
+        case "flying": return .teal
+        case "psychic": return .pink
+        case "bug": return .mint
+        case "rock": return .gray
+        case "ghost": return .indigo
+        case "dragon": return .blue.opacity(0.7)
+        case "dark": return .black
+        case "steel": return .gray.opacity(0.7)
+        case "fairy": return .pink.opacity(0.8)
+        case "normal": return .secondary
+        default: return .gray
+        }
     }
 }
 
